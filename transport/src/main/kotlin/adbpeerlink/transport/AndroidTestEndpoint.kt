@@ -1,4 +1,4 @@
-package adbpeerlink
+package adbpeerlink.transport
 
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -59,7 +59,7 @@ class AndroidTestEndpoint {
         }
         try {
             withTimeout(lifetimeMillis) {
-                PeerLink.connectToRelay(config.relay, Peer(config.peerId, config.peerId)).use { link ->
+                RelayPeerLink.connect(config.relay, Peer(config.peerId, config.peerId)).use { link ->
                     val monitor = launch {
                         link.awaitDisconnected()
                         current.job.cancel()

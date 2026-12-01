@@ -1,5 +1,9 @@
 package adbpeerlink
 
+import adbpeerlink.transport.AndroidTestConfig
+import adbpeerlink.transport.RelayEndpoint
+import adbpeerlink.transport.RelayServer
+
 import java.io.Closeable
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -7,19 +11,20 @@ import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
+import java.util.Base64
 import java.util.UUID
 
 internal class AdbReverseException(message: String, cause: IOException? = null) : IOException(message, cause)
 
 class AdbRun private constructor(private val adb: AdbClient) : Closeable {
-    private val locks = mutableListOf<FileChannel>()
     private val mappings = linkedMapOf<String, Mapping>()
+    private val detachedPorts = mutableMapOf<String, MutableSet<Int>>()
     private var relay: RelayServer? = null
     private var closed = false
     private val launched = mutableListOf<Launch>()
     private var testReady = false
 
-    /** Device-side endpoints keyed by role A or B, in selection order. */
+    /** Device-side endpoints keyed by peer role, in selection order. */
     val endpoints: Map<String, RelayEndpoint>
         get() {
             val server = checkNotNull(relay) { "The ADB run is closed" }
@@ -77,6 +82,97 @@ class AdbRun private constructor(private val adb: AdbClient) : Closeable {
         server.awaitTestResult(mappings.keys, timeoutMillis)
     }
 
+    /** Opens the installed app, broadcasts relay settings, and waits for all selected devices to join. */
+    @Synchronized
+    fun launchAndroidApp(component: String, readinessTimeoutMillis: Long = 20_000) {
+        require(component.matches(Regex("[A-Za-z0-9_.]+/[A-Za-z0-9_.]+"))) { "Invalid Android activity component" }
+        val packageName = component.substringBefore('/')
+        prepareAndroidApp(packageName, component, readinessTimeoutMillis, "Install the app in that profile and retry.")
+    }
+
+    /** Sends settings to an app that can join without opening an Activity. */
+    @Synchronized
+    fun configureAndroidApp(packageName: String, readinessTimeoutMillis: Long = 20_000) {
+        require(packageName.matches(Regex("[A-Za-z0-9_.]+"))) { "Invalid Android package name" }
+        prepareAndroidApp(packageName, null, readinessTimeoutMillis, "Install the app in that profile and retry.")
+    }
+
+    @Synchronized
+    internal fun launchSample() = prepareAndroidApp(
+        "adbpeerlink.sample",
+        "adbpeerlink.sample/.MainActivity",
+        20_000,
+        "Install sample/build/outputs/apk/debug/sample-debug.apk in that profile and run adbSample again.",
+    )
+
+    private fun prepareAndroidApp(
+        packageName: String,
+        activity: String?,
+        readinessTimeoutMillis: Long,
+        installHint: String,
+    ) {
+        require(readinessTimeoutMillis > 0) { "Readiness timeout must be positive" }
+        val server = checkNotNull(relay) { "The ADB run is closed" }
+        val users = mappings.mapValues { (peer, mapping) ->
+            installedUser(peer, mapping.device, packageName, installHint)
+        }
+        mappings.values.forEach { verifyReverseTunnel(it, server.port) }
+        for ((peer, mapping) in mappings) {
+            deliverAndroidSettings(peer, mapping, packageName, activity, users.getValue(peer), server)
+        }
+        server.awaitAppPeers(mappings.keys, timeoutMillis = readinessTimeoutMillis)
+    }
+
+    private fun installedUser(peer: String?, device: AdbDevice, packageName: String, installHint: String): Int {
+        val target = if (peer == null) device.serial else "peer $peer (${device.serial})"
+        val user = adb.forDevice(device, "shell", "am", "get-current-user").trim().toIntOrNull()
+            ?: throw IOException("Could not determine the Android user for $target")
+        val missing = "$packageName is unavailable for $target, Android user $user. $installHint"
+        val installed = try {
+            adb.forDevice(device, "shell", "pm", "path", "--user", user.toString(), packageName)
+        } catch (failure: IOException) {
+            throw IOException(missing, failure)
+        }
+        if (installed.lineSequence().none { it.startsWith("package:") }) throw IOException(missing)
+        return user
+    }
+
+    private fun deliverAndroidSettings(
+        peer: String,
+        mapping: Mapping,
+        packageName: String,
+        activity: String?,
+        androidUser: Int,
+        server: RelayServer,
+    ) {
+        val user = androidUser.toString()
+        if (activity != null) {
+            val output = try {
+                adb.forDevice(mapping.device, "shell", "am", "start", "--user", user, "-n", activity)
+            } catch (_: IOException) {
+                throw IOException("Could not launch $packageName on peer $peer (${mapping.device.serial})")
+            }
+            if (activityManagerFailed(output)) {
+                throw IOException("Android rejected $packageName launch on peer $peer (${mapping.device.serial})")
+            }
+        }
+
+        val serial = Base64.getUrlEncoder().withoutPadding().encodeToString(mapping.device.serial.toByteArray(Charsets.UTF_8))
+        val output = try {
+            adb.forDevice(mapping.device, "shell", "am", "broadcast", "--user", user,
+                "-n", "$packageName/adbpeerlink.AdbPeerLaunchReceiver",
+                "--es", AndroidTestConfig.PEER_ID, peer,
+                "--ei", AndroidTestConfig.PORT, mapping.port.toString(),
+                "--es", AndroidTestConfig.TOKEN, server.endpoint.token,
+                "--es", "adbpeerlink.sample.serial", serial)
+        } catch (_: IOException) {
+            throw IOException("Could not deliver relay settings to $packageName on peer $peer (${mapping.device.serial})")
+        }
+        if (activityManagerFailed(output)) {
+            throw IOException("Android rejected relay settings for $packageName on peer $peer (${mapping.device.serial})")
+        }
+    }
+
     private fun stopTest(launch: Launch) {
         val device = launch.mapping.device
         if (!ownsTransport(launch.mapping)) {
@@ -113,12 +209,11 @@ class AdbRun private constructor(private val adb: AdbClient) : Closeable {
         val server = relay
         if (server != null) {
             mappings.values.toList().asReversed().forEach { mapping ->
-                release { removeMapping(mapping, server.port) }
+                release { mapping.lock.use { removeMapping(mapping, server.port) } }
             }
             release { server.close() }
         }
         relay = null
-        locks.asReversed().forEach { release { it.close() } }
         failure?.let { throw it }
     }
 
@@ -158,23 +253,109 @@ class AdbRun private constructor(private val adb: AdbClient) : Closeable {
             line.trim().split(Regex("\\s+")).takeLast(2) == listOf("tcp:${mapping.port}", "tcp:$hostPort")
         }
 
-    private fun lockDevice(identity: String, device: AdbDevice) {
+    private fun lockDevice(identity: String, device: AdbDevice): FileChannel {
         val directory = Paths.get(System.getProperty("java.io.tmpdir"), "adbpeerlink-locks")
         Files.createDirectories(directory)
         val key = UUID.nameUUIDFromBytes(identity.toByteArray(Charsets.UTF_8))
         val channel = FileChannel.open(directory.resolve("$key.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-        locks.add(channel)
-        val lock = try {
-            channel.tryLock()
-        } catch (_: OverlappingFileLockException) {
-            null
+        try {
+            val lock = try {
+                channel.tryLock()
+            } catch (_: OverlappingFileLockException) {
+                null
+            }
+            if (lock == null) throw IOException("An AdbPeerLink run already owns ${device.serial}")
+            return channel
+        } catch (failure: Exception) {
+            channel.close()
+            throw failure
         }
-        if (lock == null) throw IOException("An AdbPeerLink run already owns ${device.serial}")
+    }
+
+    private fun attach(peer: String, device: AdbDevice, identity: String, hostPort: Int) {
+        val lock = lockDevice(identity, device)
+        try {
+            detachedPorts[identity]?.let { ports ->
+                // A reverse listener can survive a wireless ADB transport reconnect.
+                ports.forEach { port -> removeMapping(Mapping(device, identity, port, lock), hostPort) }
+                detachedPorts.remove(identity)
+            }
+            val output = try {
+                adb.forDevice(device, "reverse", "--no-rebind", "tcp:0", "tcp:$hostPort")
+            } catch (failure: IOException) {
+                throw AdbReverseException(
+                    "Could not open an ADB tunnel on ${device.serial}. Inspect the current mappings with:\n${reverseListCommand(device.serial)}",
+                    failure,
+                )
+            }
+            val port = output.trim().lineSequence().lastOrNull()?.toIntOrNull()
+            if (port == null || port !in 1..65535) {
+                throw AdbReverseException("ADB did not report the allocated port on ${device.serial}. Inspect the current mappings with:\n${reverseListCommand(device.serial)}")
+            }
+            mappings[peer] = Mapping(device, identity, port, lock)
+        } catch (failure: Exception) {
+            lock.close()
+            throw failure
+        }
+    }
+
+    internal fun attachAndroidApp(device: AdbDevice, identity: String, activity: String): String {
+        val server = checkNotNull(relay)
+        val peer = UUID.randomUUID().toString()
+        val packageName = activity.substringBefore('/')
+        val user = installedUser(null, device, packageName, "Install the app in that profile. The watcher will retry.")
+        attach(peer, device, identity, server.port)
+        try {
+            val mapping = mappings.getValue(peer)
+            verifyReverseTunnel(mapping, server.port)
+            deliverAndroidSettings(peer, mapping, packageName, activity, user, server)
+            return peer
+        } catch (failure: Exception) {
+            try {
+                detachAndroidApp(peer, transportAvailable = true)
+            } catch (cleanup: Exception) {
+                failure.addSuppressed(cleanup)
+            }
+            throw failure
+        }
+    }
+
+    internal fun isAndroidAppRegistered(peer: String): Boolean =
+        checkNotNull(relay).isPeerRegistered(peer)
+
+    internal fun redeliverAndroidApp(peer: String, packageName: String) {
+        val mapping = mappings.getValue(peer)
+        val user = installedUser(peer, mapping.device, packageName, "Install the app in that profile. The watcher will retry.")
+        deliverAndroidSettings(peer, mapping, packageName, null, user, checkNotNull(relay))
+    }
+
+    internal fun hasAndroidAppTunnel(peer: String): Boolean =
+        hasReverseTunnel(mappings.getValue(peer), checkNotNull(relay).port)
+
+    internal fun detachAndroidApp(peer: String, transportAvailable: Boolean) {
+        val mapping = mappings.remove(peer) ?: return
+        val server = checkNotNull(relay)
+        mapping.lock.use {
+            try {
+                server.disconnectPeer(peer)
+            } finally {
+                if (transportAvailable) {
+                    try {
+                        removeMapping(mapping, server.port)
+                    } catch (failure: IOException) {
+                        detachedPorts.getOrPut(mapping.identity, ::mutableSetOf).add(mapping.port)
+                        throw failure
+                    }
+                } else {
+                    detachedPorts.getOrPut(mapping.identity, ::mutableSetOf).add(mapping.port)
+                }
+            }
+        }
     }
 
     private data class Launch(val mapping: Mapping, val component: String, val runId: String)
 
-    private data class Mapping(val device: AdbDevice, val identity: String, val port: Int)
+    private data class Mapping(val device: AdbDevice, val identity: String, val port: Int, val lock: FileChannel)
 
     companion object {
         private fun reverseListCommand(serial: String) = "adb -s \"$serial\" reverse --list"
@@ -182,20 +363,10 @@ class AdbRun private constructor(private val adb: AdbClient) : Closeable {
         internal fun open(adb: AdbClient, devices: List<AdbDevice>, identities: List<String>): AdbRun {
             val run = AdbRun(adb)
             try {
-                devices.zip(identities).forEach { (device, identity) -> run.lockDevice(identity, device) }
                 val relay = RelayServer()
                 run.relay = relay
                 devices.zip(identities).forEachIndexed { index, (device, identity) ->
-                    val output = try {
-                        adb.forDevice(device, "reverse", "--no-rebind", "tcp:0", "tcp:${relay.port}")
-                    } catch (error: IOException) {
-                        throw AdbReverseException("Could not open an ADB tunnel on ${device.serial}. Check the device and rerun the test. Inspect the current mappings with:\n${reverseListCommand(device.serial)}", error)
-                    }
-                    val port = output.trim().lineSequence().lastOrNull()?.toIntOrNull()
-                    if (port == null || port !in 1..65535) {
-                        throw AdbReverseException("ADB did not report the allocated port on ${device.serial}. Inspect the current mappings with:\n${reverseListCommand(device.serial)}")
-                    }
-                    run.mappings[if (index == 0) "A" else "B"] = Mapping(device, identity, port)
+                    run.attach(('A' + index).toString(), device, identity, relay.port)
                 }
                 return run
             } catch (failure: Exception) {

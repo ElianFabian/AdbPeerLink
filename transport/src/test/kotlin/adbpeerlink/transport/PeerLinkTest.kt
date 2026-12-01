@@ -1,8 +1,9 @@
-package adbpeerlink
+package adbpeerlink.transport
 
 import java.io.EOFException
 import java.io.IOException
 import java.net.SocketException
+import java.util.UUID
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -23,6 +24,35 @@ class PeerLinkTest {
 
     @After
     fun stopRelay() = relay.close()
+
+    @Test(timeout = 10_000)
+    fun `joining generates distinct IDs even when display names match`() = runBlocking {
+        PeerLink.connectToRelay(relay.endpoint, Peer(name = "Pixel")).use { first ->
+            PeerLink.connectToRelay(relay.endpoint, Peer(name = "Pixel")).use { second ->
+                assertEquals("Pixel", first.localPeer.name)
+                assertEquals(first.localPeer.id, UUID.fromString(first.localPeer.id).toString())
+                assertTrue(first.localPeer.id != second.localPeer.id)
+                assertEquals(listOf(second.localPeer), first.peers.first { it.isNotEmpty() })
+            }
+        }
+    }
+
+    @Test(timeout = 10_000)
+    fun usesAShortDisplayNameForAGeneratedIdentity() = runBlocking {
+        PeerLink.connectToRelay(relay.endpoint).use { link ->
+            val id = link.localPeer.id
+            assertEquals(id, UUID.fromString(id).toString())
+            assertEquals("Peer ${id.take(6)}", link.localPeer.name)
+        }
+    }
+
+    @Test(timeout = 10_000)
+    fun `joining registers the supplied peer`() = runBlocking {
+        val peer = Peer(id = "test-phone", name = "Pixel")
+        PeerLink.connectToRelay(relay.endpoint, peer).use { link ->
+            assertEquals(peer, link.localPeer)
+        }
+    }
 
     @Test(timeout = 10_000)
     fun `A and B exchange text in both directions at once`() = runBlocking {

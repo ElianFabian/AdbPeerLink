@@ -1,5 +1,10 @@
 package adbpeerlink
 
+import adbpeerlink.transport.AndroidTestConfig
+import adbpeerlink.transport.Peer
+import adbpeerlink.transport.RelayEndpoint
+import adbpeerlink.transport.RelayPeerLink
+
 import java.io.IOException
 import org.junit.Assert.*
 import org.junit.Test
@@ -138,11 +143,54 @@ class AndroidLaunchTest {
             assertEquals(mapOf("2" to otherRelay), fixture.mappings)
         }
     }
-    private class LaunchFixture : AutoCloseable {
+
+    @Test
+    fun `the sample launches existing apps in each current Android user`() {
+        LaunchFixture().use { fixture ->
+            fixture.run.launchSample()
+            assertEquals(listOf("A" to "0", "B" to "10"), fixture.sampleStarts)
+        }
+    }
+
+    @Test
+    fun `the sample reports the missing app and launches neither peer`() {
+        LaunchFixture().use { fixture ->
+            fixture.missingSampleOnB = true
+            val failure = assertThrows(IOException::class.java) { fixture.run.launchSample() }
+
+            assertTrue(failure.message.orEmpty().contains("peer B (B), Android user 10"))
+            assertTrue(failure.message.orEmpty().contains("sample-debug.apk"))
+            assertTrue(fixture.sampleStarts.isEmpty())
+        }
+    }
+    @Test
+    fun `a custom app receives the ADB serial and relay endpoint for each selected device`() {
+        LaunchFixture("com.example.app/.MainActivity").use { fixture ->
+            fixture.run.launchAndroidApp("com.example.app/.MainActivity")
+
+            assertEquals(listOf("A" to "0", "B" to "10"), fixture.sampleStarts)
+            assertEquals(mapOf("A" to "A", "B" to "B"), fixture.launchSerials)
+        }
+    }
+
+    @Test
+    fun `an app can join from the broadcast without launching an activity`() {
+        LaunchFixture("com.example.app/.MainActivity").use { fixture ->
+            fixture.run.configureAndroidApp("com.example.app")
+
+            assertTrue(fixture.sampleStarts.isEmpty())
+            assertEquals(mapOf("A" to "A", "B" to "B"), fixture.launchSerials)
+        }
+    }
+
+    private class LaunchFixture(private val appComponent: String = "adbpeerlink.sample/.MainActivity") : AutoCloseable {
         val mappings = mutableMapOf<String, Int>()
         val started = mutableListOf<String>()
         val stopped = mutableListOf<String>()
-        private val links = mutableMapOf<String, PeerLink>()
+        val sampleStarts = mutableListOf<Pair<String, String>>()
+        val launchSerials = mutableMapOf<String, String>()
+        var missingSampleOnB = false
+        private val links = mutableMapOf<String, RelayPeerLink>()
         private var nextPort = 41001
         var launchError = false
         var disconnectA = false
@@ -168,6 +216,36 @@ class AndroidLaunchTest {
                     mappings.remove(transport)
                     ""
                 }
+                "get-current-user" in args -> if (transport == "1") "0" else "10"
+                "pm" in args && "path" in args -> {
+                    assertEquals(if (transport == "1") "0" else "10", args[args.indexOf("--user") + 1])
+                    assertEquals(appComponent.substringBefore('/'), args.last())
+                    if (transport == "2" && missingSampleOnB) throw IOException("Package not found")
+                    "package:/sample.apk"
+                }
+                appComponent in args -> {
+                    assertTrue("start" in args)
+                    assertTrue(AndroidTestConfig.TOKEN !in args)
+                    assertTrue("adbpeerlink.sample.serial" !in args)
+                    val peer = if (transport == "1") "A" else "B"
+                    val user = args[args.indexOf("--user") + 1]
+                    assertTrue(peer !in launchSerials)
+                    sampleStarts.add(peer to user)
+                    "Starting activity"
+                }
+                "${appComponent.substringBefore('/')}/adbpeerlink.AdbPeerLaunchReceiver" in args -> {
+                    assertTrue("broadcast" in args)
+                    assertEquals(if (transport == "1") "0" else "10", args[args.indexOf("--user") + 1])
+                    val peer = args[args.indexOf(AndroidTestConfig.PEER_ID) + 1]
+                    val encodedSerial = args[args.indexOf("adbpeerlink.sample.serial") + 1]
+                    launchSerials[peer] = java.util.Base64.getUrlDecoder().decode(encodedSerial).toString(Charsets.UTF_8)
+                    assertEquals((41000 + transport.toInt()).toString(), args[args.indexOf(AndroidTestConfig.PORT) + 1])
+                    val token = args[args.indexOf(AndroidTestConfig.TOKEN) + 1]
+                    links[peer] = runBlocking {
+                        RelayPeerLink.connect(RelayEndpoint(mappings.getValue(transport), token), Peer(peer, peer))
+                    }
+                    "Broadcast completed: result=0"
+                }
                 AndroidTestConfig.STOP_ACTION in args -> {
                     assertEquals(runId, args[args.indexOf(AndroidTestConfig.RUN_ID) + 1])
                     val peer = if (transport == "1") "A" else "B"
@@ -185,7 +263,7 @@ class AndroidLaunchTest {
                         "Error: unable to launch $token"
                     } else {
                         val link = runBlocking {
-                            PeerLink.connectToRelay(RelayEndpoint(mappings.getValue(transport), token), Peer(peer, peer))
+                            RelayPeerLink.connect(RelayEndpoint(mappings.getValue(transport), token), Peer(peer, peer))
                         }
                         links[peer] = link
                         if (peer == "A" || readyB) runBlocking { link.reportTestReady() }
@@ -205,7 +283,7 @@ class AndroidLaunchTest {
 
         override fun close() {
             run.close()
-            links.values.forEach(PeerLink::close)
+            links.values.forEach(RelayPeerLink::close)
         }
     }
 

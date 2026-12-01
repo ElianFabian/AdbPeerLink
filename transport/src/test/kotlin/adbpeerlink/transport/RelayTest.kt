@@ -1,4 +1,4 @@
-package adbpeerlink
+package adbpeerlink.transport
 
 import java.net.ProtocolException
 import org.junit.After

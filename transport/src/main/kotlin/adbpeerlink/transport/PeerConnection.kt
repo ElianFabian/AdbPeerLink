@@ -1,9 +1,9 @@
-package adbpeerlink
+package adbpeerlink.transport
 
-import adbpeerlink.Wire.readPayload
-import adbpeerlink.Wire.readPeer
-import adbpeerlink.Wire.writePayload
-import adbpeerlink.Wire.writePeer
+import adbpeerlink.transport.Wire.readPayload
+import adbpeerlink.transport.Wire.readPeer
+import adbpeerlink.transport.Wire.writePayload
+import adbpeerlink.transport.Wire.writePeer
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable

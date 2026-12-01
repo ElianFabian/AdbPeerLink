@@ -57,6 +57,14 @@ Add a test-only LapisBt transport adapter once the hardware gate passes. Map a c
 
 Wireless ADB already fits the host-run design. Direct Wi-Fi between devices without an ADB host is a separate transport with its own discovery, authentication and network-permission decisions. Evaluate it after the ADB workflow meets the device matrix and speed requirements.
 
+## Interactive watcher follow-up
+
+The December 1, 2026 Windows run used the Compose sample on two emulators, a Realme over USB, and a Pixel 8 Pro over wireless ADB. Each pair type (emulator and emulator, emulator and phone, phone and phone) discovered, connected, and received distinct text in both directions. The watcher detected a second emulator added after startup. One emulator kept sessions to another emulator and the Pixel. A message addressed to the Pixel did not appear on the other emulator. After restarting the app on that emulator, the watcher resent the configuration and the app rejoined using the same reverse mapping. The session with the Pixel remained usable.
+
+- [x] **Verify wireless tunnel cleanup on hardware.** Disconnecting and reconnecting wireless ADB on the Pixel replaced its mapping and removed the old one. The Realme kept its mapping. Stopping the watcher with Enter left no test mappings on any of the four devices.
+- [x] **Verify emulator startup and relay registration.** The watcher reported relay registration for both emulators, including the emulator added after startup. Both completed a bidirectional exchange.
+- [ ] **Run the watcher on Linux and macOS.** Start with no devices, add and remove an authorized device, and press Enter to confirm cleanup. Check that unrelated reverse mappings survive.
+
 ## References
 
 [ADB command reference](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md) · [Android foreground service launch restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start) · [Gradle Application Plugin](https://docs.gradle.org/current/userguide/application_plugin.html)

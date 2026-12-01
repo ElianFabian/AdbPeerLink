@@ -1,8 +1,9 @@
-package adbpeerlink
+package adbpeerlink.transport
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.ProtocolException
+import java.util.UUID
 
 class RelayEndpoint(
     val port: Int,
@@ -10,7 +11,13 @@ class RelayEndpoint(
     val host: String = "127.0.0.1",
 )
 
-data class Peer(val id: String, val name: String) {
+private val peerUuidPattern = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+/** A peer's identity and display name. Supply an ID to reuse an existing identity. */
+data class Peer(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = if (id.matches(peerUuidPattern)) "Peer ${id.take(6)}" else id,
+) {
     init {
         require(id.matches(Regex("[A-Za-z0-9_.-]{1,64}"))) { "Invalid peer ID" }
         require(name.isNotBlank() && name.length <= 100) { "Invalid peer name" }

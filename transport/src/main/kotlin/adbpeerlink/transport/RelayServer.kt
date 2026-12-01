@@ -1,9 +1,9 @@
-package adbpeerlink
+package adbpeerlink.transport
 
-import adbpeerlink.Wire.readPayload
-import adbpeerlink.Wire.readPeer
-import adbpeerlink.Wire.writePayload
-import adbpeerlink.Wire.writePeer
+import adbpeerlink.transport.Wire.readPayload
+import adbpeerlink.transport.Wire.readPeer
+import adbpeerlink.transport.Wire.writePayload
+import adbpeerlink.transport.Wire.writePeer
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -58,7 +58,23 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
 
     fun awaitClosed() = acceptor.join()
 
-    internal fun awaitTestReady(expected: Set<String>, timeoutMillis: Long) {
+    fun disconnectPeer(peerId: String) {
+        synchronized(lock) {
+            val session = peers[peerId] ?: return
+            session.close()
+            removeSession(session)
+        }
+    }
+
+    fun isPeerRegistered(peerId: String): Boolean = synchronized(lock) { peerId in peers }
+
+    fun awaitAppPeers(expected: Set<String>, timeoutMillis: Long) {
+        awaitTestState(timeoutMillis, "Timed out waiting for Android app peers: ") {
+            expected.filterNot(peers::containsKey)
+        }
+    }
+
+    fun awaitTestReady(expected: Set<String>, timeoutMillis: Long) {
         awaitTestState(timeoutMillis, "Timed out waiting for test peers: ") {
             expected.mapNotNull { peerId ->
                 val session = peers[peerId]
@@ -74,7 +90,7 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
         }
     }
 
-    internal fun awaitTestResult(expected: Set<String>, timeoutMillis: Long) {
+    fun awaitTestResult(expected: Set<String>, timeoutMillis: Long) {
         awaitTestState(timeoutMillis, "Timed out waiting for test results from ") {
             expected.mapNotNull { peerId ->
                 val session = readyTestSessions.getValue(peerId)
@@ -181,11 +197,15 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
             socket.close()
             synchronized(lock) {
                 sockets.remove(socket)
-                if (session != null && peers.remove(session.peer.id, session)) {
-                    streams.values.filter { it.involves(session) }.forEach { end(it) }
-                    publishPeers()
-                }
+                session?.let(::removeSession)
             }
+        }
+    }
+
+    private fun removeSession(session: Session) {
+        if (peers.remove(session.peer.id, session)) {
+            streams.values.filter { it.involves(session) }.forEach { end(it) }
+            publishPeers()
         }
     }
 
@@ -334,5 +354,9 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
             socket.close()
             writer.interrupt()
         }
+    }
+
+    companion object {
+        const val MAX_PEERS = Wire.MAX_PEERS
     }
 }

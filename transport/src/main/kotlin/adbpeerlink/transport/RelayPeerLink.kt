@@ -1,8 +1,7 @@
-package adbpeerlink
+package adbpeerlink.transport
 
-import adbpeerlink.Wire.readPeer
-import adbpeerlink.Wire.writePeer
-import java.io.Closeable
+import adbpeerlink.transport.Wire.readPeer
+import adbpeerlink.transport.Wire.writePeer
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -22,55 +21,20 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-class PeerSession internal constructor(
-    val remotePeer: Peer,
-    private val socket: Socket,
-    private val release: (Socket) -> Unit,
-) : Closeable {
-    @Deprecated("Use remotePeer", ReplaceWith("remotePeer"))
-    val peer: Peer get() = remotePeer
-
-    private val input = DataInputStream(socket.getInputStream())
-    private val output = socket.getOutputStream()
-    private val readLock = Mutex()
-    private val writeLock = Mutex()
-
-    /** Returns the number of bytes read, or -1 at end of stream. */
-    suspend fun read(buffer: ByteArray, offset: Int = 0, length: Int = buffer.size - offset): Int =
-        readLock.withLock {
-            socketOperation(::close) { input.read(buffer, offset, length) }
-        }
-
-    /** Reads [size] bytes or throws EOFException if the stream ends first. */
-    suspend fun readExactly(size: Int): ByteArray {
-        require(size >= 0) { "Size must be non-negative" }
-        return readLock.withLock {
-            socketOperation(::close) { ByteArray(size).also { input.readFully(it) } }
-        }
-    }
-
-    suspend fun write(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset) {
-        writeLock.withLock {
-            socketOperation(::close) { output.write(bytes, offset, length) }
-        }
-    }
-
-    override fun close() = release(socket)
-}
-
-class PeerLink private constructor(
+class RelayPeerLink private constructor(
+    override val localPeer: Peer,
     private val address: InetSocketAddress,
     private val token: String,
     private val control: Socket,
     private val capability: String,
     private val input: DataInputStream,
-) : Closeable {
+) : PeerLink {
     private val lock = Any()
     private var closed = false
     private val sockets = mutableSetOf<Socket>()
     private val offers = Channel<String>(Wire.MAX_STREAMS)
     private val directory = MutableStateFlow<List<Peer>>(emptyList())
-    val peers = directory.asStateFlow()
+    override val peers = directory.asStateFlow()
     private val disconnected = CompletableDeferred<Unit>()
     private val readinessLock = Mutex()
     private var reportedReady = false
@@ -98,24 +62,24 @@ class PeerLink private constructor(
         }
     }
 
-    suspend fun awaitDisconnected() = disconnected.await()
+    override suspend fun awaitDisconnected() = disconnected.await()
 
-    internal suspend fun reportTestReady() = readinessLock.withLock {
+    suspend fun reportTestReady() = readinessLock.withLock {
         if (!reportedReady) {
             socketOperation(::close) { control.getOutputStream().write(Wire.TEST_READY) }
             reportedReady = true
         }
     }
 
-    internal suspend fun reportTestResult(passed: Boolean) = readinessLock.withLock {
+    suspend fun reportTestResult(passed: Boolean) = readinessLock.withLock {
         socketOperation(::close) {
             control.getOutputStream().write(if (passed) Wire.TEST_PASSED else Wire.TEST_FAILED)
         }
     }
 
-    suspend fun connect(peerId: String): PeerSession = open(Wire.OPEN, peerId)
+    override suspend fun connect(peerId: String): PeerSession = open(Wire.OPEN, peerId)
 
-    suspend fun accept(): PeerSession {
+    override suspend fun accept(): PeerSession {
         while (true) {
             val offer = offers.receive()
             try {
@@ -183,17 +147,10 @@ class PeerLink private constructor(
     private class ExpiredOffer : IOException("Stream offer expired")
 
     companion object {
-        suspend fun connectToRelay(endpoint: RelayEndpoint, peer: Peer): PeerLink =
-            connectToRelay(endpoint.port, endpoint.token, peer, endpoint.host)
-
-        suspend fun connectToRelay(
-            port: Int,
-            token: String,
-            peer: Peer,
-            host: String = "127.0.0.1",
-        ): PeerLink {
+        suspend fun connect(endpoint: RelayEndpoint, peer: Peer): RelayPeerLink {
+            val token = endpoint.token
             Wire.validateToken(token)
-            val address = InetSocketAddress(host, port)
+            val address = InetSocketAddress(endpoint.host, endpoint.port)
             return onSocket { socket ->
                 socket.connect(address, Wire.HANDSHAKE_TIMEOUT_MS)
                 socket.tcpNoDelay = true
@@ -211,17 +168,9 @@ class PeerLink private constructor(
                 }
                 val capability = input.readUTF()
                 socket.soTimeout = 0
-                PeerLink(address, token, socket, capability, input)
+                RelayPeerLink(peer, address, token, socket, capability, input)
             }
         }
-
-        @Deprecated("Use connectToRelay", ReplaceWith("connectToRelay(port, token, peer, host)"))
-        suspend fun join(
-            port: Int,
-            token: String,
-            peer: Peer,
-            host: String = "127.0.0.1",
-        ): PeerLink = connectToRelay(port, token, peer, host)
     }
 }
 
@@ -240,7 +189,7 @@ private suspend fun <T> onSocket(
     }
 }
 
-private suspend fun <T> socketOperation(
+internal suspend fun <T> socketOperation(
     onCancel: () -> Unit,
     action: () -> T,
 ): T = suspendCancellableCoroutine { continuation ->

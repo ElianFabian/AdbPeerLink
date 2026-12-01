@@ -36,9 +36,14 @@ class AdbClient internal constructor(internal val command: (List<String>) -> Str
         return AdbRun.open(this, eligible.map { it.first }, eligible.map { it.second })
     }
 
-    fun startRun(serialA: String, serialB: String): AdbRun {
+    fun startRun(serialA: String, serialB: String): AdbRun = startSelectedRun(listOf(serialA, serialB))
+
+    internal fun startSampleRun(serialA: String, serialB: String, serialC: String): AdbRun =
+        startSelectedRun(listOf(serialA, serialB, serialC))
+
+    private fun startSelectedRun(serials: List<String>): AdbRun {
         val available = devices().groupBy(AdbDevice::serial)
-        val selected = listOf(serialA, serialB).map { serial ->
+        val selected = serials.map { serial ->
             val device = available[serial]?.singleOrNull()
                 ?: throw IOException("ADB device $serial is missing or ambiguous")
             if (device.state != "device") throw IOException("ADB device $serial is ${device.state}")
@@ -50,7 +55,7 @@ class AdbClient internal constructor(internal val command: (List<String>) -> Str
     private fun startRun(selected: List<AdbDevice>): AdbRun {
         val identities = selected.map(::identity)
         if (identities.distinct().size != identities.size) {
-            throw IOException("A and B must be different devices")
+            throw IOException("Choose a different device for each peer")
         }
         return AdbRun.open(this, selected, identities)
     }

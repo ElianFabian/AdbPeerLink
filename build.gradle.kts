@@ -3,17 +3,33 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     kotlin("jvm") version "2.2.10"
     `java-library`
+    id("com.android.application") version "9.2.1" apply false
+    id("com.android.library") version "9.2.1" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10" apply false
     application
 }
 
-version = "0.1.0"
+val jitpack = providers.environmentVariable("JITPACK").orNull == "true"
+val publicationGroup = if (jitpack) {
+    val ownerGroup = providers.environmentVariable("GROUP").get()
+    val repository = providers.environmentVariable("ARTIFACT").get()
+    "$ownerGroup.$repository"
+} else {
+    "dev.adbpeerlink"
+}
+val publicationVersion = if (jitpack) providers.environmentVariable("VERSION").get() else "0.2.0"
+
+allprojects {
+    group = publicationGroup
+    version = publicationVersion
+}
 
 repositories {
     mavenCentral()
 }
 
 dependencies {
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
+    api(project(":transport"))
     testImplementation("junit:junit:4.13.2")
 }
 
@@ -65,4 +81,37 @@ tasks.register<JavaExec>("adbTest") {
         }
         systemProperty("adbpeerlink.gradleRetryCommand", (listOf(wrapper, "adbTest") + options).joinToString(" "))
     }
+}
+
+tasks.register<JavaExec>("adbSample") {
+    group = "application"
+    description = "Launch the installed interactive peer sample on two or three ADB devices."
+    dependsOn(":sample:assembleDebug")
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set(application.mainClass)
+    standardInput = System.`in`
+    argumentProviders.add(CommandLineArgumentProvider {
+        val sampleOptions = adbTestOptions.filter { (property, _, _) ->
+            property in setOf("adbSerialA", "adbSerialB", "adbExecutable")
+        } + Triple("adbSerialC", "--serial-c", providers.gradleProperty("adbSerialC"))
+        listOf("--sample") + sampleOptions.flatMap { (_, flag, value) ->
+            value.orNull?.let { listOf(flag, it) }.orEmpty()
+        }
+    })
+}
+
+
+tasks.register<JavaExec>("adbWatch") {
+    group = "application"
+    description = "Keep an interactive relay in sync with authorized ADB devices."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set(application.mainClass)
+    standardInput = System.`in`
+    val activity = providers.gradleProperty("adbAppActivity")
+    val adb = providers.gradleProperty("adbExecutable")
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf("--watch") +
+            activity.orNull?.let { listOf("--activity", it) }.orEmpty() +
+            adb.orNull?.let { listOf("--adb", it) }.orEmpty()
+    })
 }
