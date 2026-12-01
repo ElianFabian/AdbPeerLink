@@ -15,13 +15,14 @@ class AndroidTestEndpoint {
         lifetimeMillis: Long = 300_000,
         prepare: suspend (PeerLink) -> Unit = {},
         onFailure: (Throwable) -> Unit = {},
+        localPeer: Peer = Peer(config.peerId, config.peerId),
         test: suspend (PeerLink) -> Unit,
     ): Boolean {
         lateinit var link: PeerLink
         return endpoint.run(config, lifetimeMillis, prepare = { transportLink ->
             link = AndroidPeerLink(transportLink)
             prepare(link)
-        }, onFailure = onFailure) { test(link) }
+        }, onFailure = onFailure, localPeer = localPeer.transportPeer) { test(link) }
     }
 
     fun stop(runId: String): Boolean = endpoint.stop(runId)

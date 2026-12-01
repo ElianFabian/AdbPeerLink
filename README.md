@@ -66,6 +66,7 @@ println(link.localPeer.id)
 - `localPeer` is optional. `Peer()` generates a UUID. The Android client uses the manufacturer and model when available and a short label such as `Peer 7f3a2c` otherwise.
 - Pass `Peer(name = "Pixel")` to choose a display name. Names can repeat.
 - Pass `Peer(id = savedId)` to reuse an identity when reconnecting. Only one active link can use a given ID on the same relay.
+- Pass `Peer(metadata = "…")` to advertise a short app-defined value (1–256 characters) alongside the name. `AdbPeerLink.withLinks` offers the same option through `localPeerMetadata`. Metadata-aware links need an updated relay and exchange metadata only with other metadata-aware links.
 - `link.localPeer` is the identity assigned to this link. `link.peers` is a `StateFlow<List<Peer>>` of the other registered peers. Collect it to update a peer list. Use a selected peer's ID to connect.
 
 Joining makes the device visible to the other peers. It can start listening with `accept()` or initiate a session with `connect(peerId)`. The receiving app should be accepting by the time the sender connects. Offers expire after about five seconds.

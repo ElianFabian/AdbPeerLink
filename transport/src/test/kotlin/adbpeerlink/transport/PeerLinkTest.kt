@@ -55,6 +55,40 @@ class PeerLinkTest {
     }
 
     @Test(timeout = 10_000)
+    fun `metadata reaches opted-in peers through discovery and sessions`() = runBlocking {
+        val namedA = peerA.copy(metadata = "metadata A")
+        val namedB = peerB.copy(metadata = "metadata B")
+        PeerLink.connectToRelay(relay.endpoint, namedA).use { a ->
+            PeerLink.connectToRelay(relay.endpoint, namedB).use { b ->
+                assertEquals(namedB, a.peers.first { it.isNotEmpty() }.single())
+                val connecting = async { a.connect(peerB.id) }
+                b.accept().use { incoming ->
+                    connecting.await().use { outgoing ->
+                        assertEquals(namedA, incoming.remotePeer)
+                        assertEquals(namedB, outgoing.remotePeer)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 10_000)
+    fun `metadata peers can still connect to peers using the original protocol`() = runBlocking {
+        PeerLink.connectToRelay(relay.endpoint, peerA.copy(metadata = "metadata A")).use { a ->
+            PeerLink.connectToRelay(relay.endpoint, peerB).use { b ->
+                assertEquals(peerA, b.peers.first { it.isNotEmpty() }.single())
+                val connecting = async { b.connect(peerA.id) }
+                a.accept().use { incoming ->
+                    connecting.await().use { outgoing ->
+                        assertEquals(peerB, incoming.remotePeer)
+                        assertEquals(peerA, outgoing.remotePeer)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 10_000)
     fun `A and B exchange text in both directions at once`() = runBlocking {
         val linkA = PeerLink.connectToRelay(relay.endpoint, peerA)
         val linkB = PeerLink.connectToRelay(relay.endpoint, peerB)
@@ -79,6 +113,23 @@ class PeerLinkTest {
         assertEquals(expectedGreeting, receiveGreeting.await())
         assertEquals(reply, receiveReply.await())
         sendReply.await()
+    }
+
+    @Test(timeout = 10_000)
+    fun `blocking streams exchange text and report EOF after the remote closes`() = runBlocking {
+        PeerLink.connectToRelay(relay.endpoint, peerA).use { a ->
+            PeerLink.connectToRelay(relay.endpoint, peerB).use { b ->
+                val connecting = async { a.connect(peerB.id) }
+                val sessionB = b.accept()
+                val sessionA = connecting.await()
+                sessionA.outputStream.write("Hello B".encodeToByteArray())
+                assertEquals("Hello B", sessionB.readExactly(7).decodeToString())
+                sessionB.write("Hello A".encodeToByteArray())
+                sessionB.close()
+                assertEquals("Hello A", sessionA.inputStream.readBytes().decodeToString())
+                assertEquals(-1, sessionA.inputStream.read())
+            }
+        }
     }
 
     @Test(timeout = 10_000)

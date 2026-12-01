@@ -129,7 +129,7 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
             val input = DataInputStream(if (version == Wire.STREAM_VERSION) socket.getInputStream()
                 else BufferedInputStream(socket.getInputStream()))
             val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
-            if (version !in Wire.VERSION..Wire.STREAM_VERSION ||
+            if (version !in Wire.VERSION..Wire.LINK_METADATA_VERSION ||
                 !MessageDigest.isEqual(input.readUTF().toByteArray(), token.toByteArray())) {
                 output.reject("Protocol version or relay token rejected")
                 return
@@ -138,10 +138,12 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
                 serveStream(socket, input, output)
                 return
             }
-            val peer = input.readPeer()
+            val withMetadata = version == Wire.LINK_METADATA_VERSION
+            val supportsStreams = version == Wire.LINK_VERSION || withMetadata
+            val peer = input.readPeer(withMetadata)
             val connected = synchronized(lock) {
                 if (peers.containsKey(peer.id) || peers.size >= Wire.MAX_PEERS) null
-                else Session(peer, socket, output, version == Wire.LINK_VERSION).also {
+                else Session(peer, socket, output, supportsStreams, withMetadata).also {
                     it.enqueue {
                         writeByte(Wire.ACCEPTED)
                         it.capability?.let { capability -> writeUTF(capability) }
@@ -156,7 +158,7 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
             }
             session = connected
             socket.soTimeout = 0
-            if (version == Wire.LINK_VERSION) {
+            if (supportsStreams) {
                 while (true) {
                     val event = input.read()
                     synchronized(lock) {
@@ -248,7 +250,9 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
                 return
             }
             output.writeByte(Wire.ACCEPTED)
-            output.writePeer(if (initiator) stream.target.peer else stream.initiator.peer)
+            val owner = if (initiator) stream.initiator else stream.target
+            val remote = if (initiator) stream.target else stream.initiator
+            output.writePeer(remote.peer, owner.withMetadata)
             output.flush()
             stream.announced.countDown()
             if (!stream.announced.await(Wire.HANDSHAKE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)) return
@@ -302,7 +306,7 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
             session.enqueue {
                 writeByte(Wire.PEERS)
                 writeByte(otherPeers.size)
-                otherPeers.forEach { writePeer(it) }
+                otherPeers.forEach { writePeer(it, session.withMetadata) }
             }
         }
     }
@@ -325,7 +329,13 @@ class RelayServer(private val token: String = UUID.randomUUID().toString(), port
         fun involves(session: Session) = initiator === session || target === session
     }
 
-    private class Session(val peer: Peer, private val socket: Socket, output: DataOutputStream, streams: Boolean) : Closeable {
+    private class Session(
+        val peer: Peer,
+        private val socket: Socket,
+        output: DataOutputStream,
+        streams: Boolean,
+        val withMetadata: Boolean,
+    ) : Closeable {
         var testReady = false
         var testResult: Boolean? = null
         val capability = if (streams) UUID.randomUUID().toString() else null

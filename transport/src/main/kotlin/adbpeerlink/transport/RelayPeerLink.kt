@@ -29,6 +29,7 @@ class RelayPeerLink private constructor(
     private val capability: String,
     private val input: DataInputStream,
 ) : PeerLink {
+    private val withMetadata = localPeer.metadata != null
     private val lock = Any()
     private var closed = false
     private val sockets = mutableSetOf<Socket>()
@@ -47,7 +48,7 @@ class RelayPeerLink private constructor(
                         Wire.PEERS -> {
                             val count = input.readUnsignedByte()
                             if (count >= Wire.MAX_PEERS) throw ProtocolException("Invalid peer count")
-                            val snapshot = List(count) { input.readPeer() }
+                            val snapshot = List(count) { input.readPeer(withMetadata) }
                             synchronized(lock) { if (!closed) directory.value = snapshot }
                         }
                         Wire.OFFER -> offers.trySend(input.readUTF())
@@ -114,7 +115,7 @@ class RelayPeerLink private constructor(
                     Wire.OFFER_EXPIRED -> throw ExpiredOffer()
                     else -> throw ProtocolException("Unexpected session response")
                 }
-                val peer = streamInput.readPeer()
+                val peer = streamInput.readPeer(withMetadata)
                 socket.soTimeout = 0
                 PeerSession(peer, socket, ::release)
             } catch (failure: Exception) {
@@ -157,9 +158,10 @@ class RelayPeerLink private constructor(
                 socket.soTimeout = Wire.HANDSHAKE_TIMEOUT_MS
                 val output = DataOutputStream(socket.getOutputStream())
                 val input = DataInputStream(socket.getInputStream().buffered())
-                output.writeByte(Wire.LINK_VERSION)
+                val withMetadata = peer.metadata != null
+                output.writeByte(if (withMetadata) Wire.LINK_METADATA_VERSION else Wire.LINK_VERSION)
                 output.writeUTF(token)
-                output.writePeer(peer)
+                output.writePeer(peer, withMetadata)
                 output.flush()
                 when (input.readUnsignedByte()) {
                     Wire.ACCEPTED -> Unit

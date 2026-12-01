@@ -23,8 +23,8 @@ internal class AdbPeerLaunch(
     }
 
     /** Joins with the host-assigned ID and defaults to the device manufacturer and model as the display name. */
-    suspend fun connectToRelay(localPeerName: String = deviceName): PeerLink =
-        PeerLink.connectToRelay(endpoint, Peer(id = peerId, name = localPeerName))
+    suspend fun connectToRelay(localPeerName: String = deviceName, localPeerMetadata: String? = null): PeerLink =
+        PeerLink.connectToRelay(endpoint, Peer(id = peerId, name = localPeerName, metadata = localPeerMetadata))
 
 
     companion object {

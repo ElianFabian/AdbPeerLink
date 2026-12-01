@@ -50,8 +50,10 @@ class AndroidTestEndpoint {
         lifetimeMillis: Long = 300_000,
         prepare: suspend (PeerLink) -> Unit = {},
         onFailure: (Throwable) -> Unit = {},
+        localPeer: Peer = Peer(config.peerId, config.peerId),
         test: suspend (PeerLink) -> Unit,
     ): Boolean = coroutineScope {
+        require(localPeer.id == config.peerId) { "The local peer ID must match the test role" }
         val current = ActiveRun(config.runId, coroutineContext[Job]!!)
         synchronized(this@AndroidTestEndpoint) {
             if (active != null) return@coroutineScope false
@@ -59,7 +61,7 @@ class AndroidTestEndpoint {
         }
         try {
             withTimeout(lifetimeMillis) {
-                RelayPeerLink.connect(config.relay, Peer(config.peerId, config.peerId)).use { link ->
+                RelayPeerLink.connect(config.relay, localPeer).use { link ->
                     val monitor = launch {
                         link.awaitDisconnected()
                         current.job.cancel()

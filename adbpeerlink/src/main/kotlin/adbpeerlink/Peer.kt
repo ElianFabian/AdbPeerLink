@@ -8,11 +8,12 @@ import java.util.UUID
 data class Peer(
     val id: String = UUID.randomUUID().toString(),
     val name: String = androidDeviceName() ?: TransportPeer(id = id).name,
+    val metadata: String? = null,
 ) {
-    internal val transportPeer = TransportPeer(id, name)
+    internal val transportPeer = TransportPeer(id, name, metadata)
 }
 
-internal fun TransportPeer.toAndroidPeer(): Peer = Peer(id, name)
+internal fun TransportPeer.toAndroidPeer(): Peer = Peer(id, name, metadata)
 
 internal fun androidDeviceName(
     deviceManufacturer: String = Build.MANUFACTURER.orEmpty(),

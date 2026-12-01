@@ -10,6 +10,12 @@ class PeerSession internal constructor(private val session: TransportPeerSession
     @Deprecated("Use remotePeer", ReplaceWith("remotePeer"))
     val peer: Peer get() = remotePeer
 
+    /** Blocking stream for adapters. Use one reader and close the session to unblock I/O. */
+    val inputStream: java.io.InputStream get() = session.inputStream
+
+    /** Blocking stream for adapters. Serialize writes and close the session to release it. */
+    val outputStream: java.io.OutputStream get() = session.outputStream
+
     /** Returns the number of bytes read, or -1 at end of stream. */
     suspend fun read(buffer: ByteArray, offset: Int = 0, length: Int = buffer.size - offset): Int =
         session.read(buffer, offset, length)

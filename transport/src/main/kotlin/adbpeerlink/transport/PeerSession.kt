@@ -17,6 +17,12 @@ class PeerSession internal constructor(
 
     private val input = DataInputStream(socket.getInputStream())
     private val output = socket.getOutputStream()
+
+    /** Blocking stream for adapters. Use one reader and close the session to unblock I/O. */
+    val inputStream: java.io.InputStream get() = input
+
+    /** Blocking stream for adapters. Serialize writes and close the session to release it. */
+    val outputStream: java.io.OutputStream get() = output
     private val readLock = Mutex()
     private val writeLock = Mutex()
 

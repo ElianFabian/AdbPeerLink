@@ -17,10 +17,12 @@ private val peerUuidPattern = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-
 data class Peer(
     val id: String = UUID.randomUUID().toString(),
     val name: String = if (id.matches(peerUuidPattern)) "Peer ${id.take(6)}" else id,
+    val metadata: String? = null,
 ) {
     init {
         require(id.matches(Regex("[A-Za-z0-9_.-]{1,64}"))) { "Invalid peer ID" }
         require(name.isNotBlank() && name.length <= 100) { "Invalid peer name" }
+        require(metadata == null || metadata.length in 1..256) { "Invalid peer metadata length" }
     }
 }
 
@@ -34,6 +36,7 @@ internal object Wire {
     const val VERSION = 1
     const val LINK_VERSION = 2
     const val STREAM_VERSION = 3
+    const val LINK_METADATA_VERSION = 4
     const val ACCEPTED = 1
     const val PEERS = 2
     const val DATA = 3
@@ -66,10 +69,20 @@ internal object Wire {
         return ByteArray(size).also { readFully(it) }
     }
 
-    fun DataOutputStream.writePeer(peer: Peer) {
+    fun DataOutputStream.writePeer(peer: Peer, withMetadata: Boolean = false) {
         writeUTF(peer.id)
         writeUTF(peer.name)
+        if (withMetadata) writeUTF(peer.metadata.orEmpty())
     }
 
-    fun DataInputStream.readPeer(): Peer = Peer(readUTF(), readUTF())
+    fun DataInputStream.readPeer(withMetadata: Boolean = false): Peer {
+        val id = readUTF()
+        val name = readUTF()
+        val metadata = if (withMetadata) readUTF().ifEmpty { null } else null
+        return try {
+            Peer(id, name, metadata)
+        } catch (failure: IllegalArgumentException) {
+            throw ProtocolException("Invalid peer descriptor").apply { initCause(failure) }
+        }
+    }
 }

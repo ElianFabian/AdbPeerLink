@@ -20,12 +20,13 @@ object AdbPeerLink {
     suspend fun withLinks(
         localPeerName: (deviceName: String, adbSerial: String) -> String = { name, _ -> name },
         onConnectionError: (IOException) -> Unit = { Log.w("AdbPeerLink", "Could not join the host relay", it) },
+        localPeerMetadata: String? = null,
         onLink: suspend (PeerLink) -> Unit,
     ) {
         latestLaunch.filterNotNull().collectLatest { launch ->
             val name = localPeerName(launch.deviceName, launch.serial)
             val link = try {
-                launch.connectToRelay(name)
+                launch.connectToRelay(name, localPeerMetadata)
             } catch (failure: IOException) {
                 onConnectionError(failure)
                 return@collectLatest
