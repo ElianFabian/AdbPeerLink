@@ -5,6 +5,7 @@ import adbpeerlink.transport.PeerLink
 import adbpeerlink.transport.Peer
 import adbpeerlink.transport.RelayEndpoint
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -61,6 +62,59 @@ class AdbDeviceWatcherTest {
             assertEquals(listOf(2, 3, 3), adb.removed.sorted())
             assertEquals(9000, adb.mappings[2 to 9090])
         }
+    }
+
+    @Test(timeout = 15_000)
+    fun `devices join a new relay and exchange bytes after the watcher restarts`() = runBlocking {
+        val adb = HotplugAdb()
+        adb.devices[1] = "A device transport_id:1"
+        adb.devices[2] = "B device transport_id:2"
+
+        AdbRun.open(adb.client, emptyList(), emptyList()).use { firstRun ->
+            AdbDeviceWatcher(adb.client, firstRun, "example.app/.MainActivity") {}.refresh()
+            val firstA = adb.launches.getValue(1)
+            val firstB = adb.launches.getValue(2)
+
+            PeerLink.connectToRelay(firstA.endpoint, Peer(id = firstA.peerId)).use { oldA ->
+                PeerLink.connectToRelay(firstB.endpoint, Peer(id = firstB.peerId)).use { oldB ->
+                    assertEquals(firstB.peerId, oldA.peers.first { it.isNotEmpty() }.single().id)
+                    val connecting = async { oldA.connect(firstB.peerId) }
+                    oldB.accept().use { incoming ->
+                        connecting.await().use { outgoing ->
+                            outgoing.write(byteArrayOf(1))
+                            assertEquals(1.toByte(), incoming.readExactly(1).single())
+
+                            firstRun.close()
+                            oldA.awaitDisconnected()
+                            oldB.awaitDisconnected()
+                            assertEquals(setOf(2 to 9090), adb.mappings.keys)
+                        }
+                    }
+                }
+            }
+
+            AdbRun.open(adb.client, emptyList(), emptyList()).use { secondRun ->
+                AdbDeviceWatcher(adb.client, secondRun, "example.app/.MainActivity") {}.refresh()
+                val secondA = adb.launches.getValue(1)
+                val secondB = adb.launches.getValue(2)
+                assertNotEquals(firstA.endpoint.token, secondA.endpoint.token)
+                assertEquals(secondA.endpoint.token, secondB.endpoint.token)
+
+                PeerLink.connectToRelay(secondA.endpoint, Peer(id = secondA.peerId)).use { newA ->
+                    PeerLink.connectToRelay(secondB.endpoint, Peer(id = secondB.peerId)).use { newB ->
+                        assertEquals(secondB.peerId, newA.peers.first { it.isNotEmpty() }.single().id)
+                        val connecting = async { newA.connect(secondB.peerId) }
+                        newB.accept().use { incoming ->
+                            connecting.await().use { outgoing ->
+                                incoming.write(byteArrayOf(2))
+                                assertEquals(2.toByte(), outgoing.readExactly(1).single())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(mapOf((2 to 9090) to 9000), adb.mappings)
     }
 
     @Test fun `a missing tunnel is rebuilt without changing other devices`() {

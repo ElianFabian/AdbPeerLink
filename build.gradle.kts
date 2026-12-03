@@ -17,7 +17,7 @@ val publicationGroup = if (jitpack) {
 } else {
     "dev.adbpeerlink"
 }
-val publicationVersion = if (jitpack) providers.environmentVariable("VERSION").get() else "0.2.0"
+val publicationVersion = if (jitpack) providers.environmentVariable("VERSION").get() else "0.3.0"
 
 allprojects {
     group = publicationGroup
